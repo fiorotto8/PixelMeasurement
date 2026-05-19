@@ -1,6 +1,6 @@
 import os
 import sys
-from typing import Tuple
+import argparse
 import numpy as np
 import tifffile as tiff
 from PIL import Image
@@ -9,10 +9,20 @@ import matplotlib.pyplot as plt
 
 #!/usr/bin/env python3
 # ReadTIFF.py
-# Read "NONAME000.TIF" as a 2D histogram (i.e., a 2D array where pixel values are counts/intensities)
+# Read a TIFF file as a 2D histogram (i.e., a 2D array where pixel values are counts/intensities)
 
-rangeX=[1350,2550]
-rangeY=[600,2000]
+rangeX=[1650,2800]
+rangeY=[300,1000]
+
+
+def parse_index_range(value: str) -> list[int]:
+    parts = value.replace(",", ":").split(":")
+    if len(parts) != 2:
+        raise argparse.ArgumentTypeError("range must be START:END or START,END")
+    try:
+        return [int(parts[0]), int(parts[1])]
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("range values must be integers") from exc
 
 def _to_grayscale(arr: np.ndarray) -> np.ndarray:
     """
@@ -68,15 +78,79 @@ def read_tiff_as_hist2d(path: str) -> np.ndarray:
     hist2d = gray.astype(np.float64, copy=False)
     return hist2d
 
-def main(argv: list[str]) -> int:
-    # Default to "NONAME000.TIF" relative to this script's directory
+def parse_args(argv: list[str]) -> argparse.Namespace:
     script_dir = os.path.dirname(os.path.abspath(__file__))
     default_path = os.path.join(script_dir, "NONAME000.TIF")
-    path = argv[1] if len(argv) > 1 else default_path
+
+    parser = argparse.ArgumentParser(
+        description="Read a TIFF image, find dip distances, and calculate pixel size."
+    )
+    parser.add_argument(
+        "path",
+        nargs="?",
+        default=default_path,
+        help=f"Input TIFF file path (default: {default_path})",
+    )
+    parser.add_argument(
+        "dip_distance_um",
+        nargs="?",
+        type=float,
+        default=5000.0,
+        help="Real distance between dips in micrometers (default: 5000.0)",
+    )
+    parser.add_argument(
+        "-d",
+        "--dip-distance-um",
+        dest="dip_distance_um_option",
+        type=float,
+        help="Real distance between dips in micrometers. Overrides the positional value.",
+    )
+    parser.add_argument(
+        "--x-range",
+        type=parse_index_range,
+        default=rangeX,
+        metavar="START:END",
+        help=f"X index cut range, inclusive (default: {rangeX[0]}:{rangeX[1]})",
+    )
+    parser.add_argument(
+        "--y-range",
+        type=parse_index_range,
+        default=rangeY,
+        metavar="START:END",
+        help=f"Y index cut range, inclusive (default: {rangeY[0]}:{rangeY[1]})",
+    )
+    parser.add_argument(
+        "--dip-prominence",
+        type=float,
+        default=50,
+        help="Minimum dip prominence for find_peaks on inverted projections (default: 50)",
+    )
+    parser.add_argument(
+        "--dip-distance",
+        type=float,
+        default=75,
+        help="Minimum distance between dips in pixels for find_peaks (default: 75)",
+    )
+    args = parser.parse_args(argv[1:])
+    if args.dip_distance_um_option is not None:
+        args.dip_distance_um = args.dip_distance_um_option
+    return args
+
+def main(argv: list[str]) -> int:
+    args = parse_args(argv)
+    path = args.path
+    dip_distance_um = args.dip_distance_um
+    x_range = args.x_range
+    y_range = args.y_range
+    dip_prominence = args.dip_prominence
+    dip_distance = args.dip_distance
 
     hist2d = read_tiff_as_hist2d(path)
     print(f"Loaded 2D histogram from: {path}")
     print(f"Shape: {hist2d.shape}, dtype: {hist2d.dtype}")
+    print(f"Real dip-to-dip distance: {dip_distance_um:.2f} um")
+    print(f"Requested index cuts: X={x_range[0]}:{x_range[1]}, Y={y_range[0]}:{y_range[1]}")
+    print(f"Dip finding parameters: prominence={dip_prominence}, distance={dip_distance}")
     # Optional: quick visualization if matplotlib is available
     plt.imshow(hist2d, cmap="inferno", origin="lower", aspect="auto")
     plt.colorbar(label="Intensity / Counts")
@@ -89,8 +163,8 @@ def main(argv: list[str]) -> int:
 
     # Clamp ranges to image bounds (inclusive indices)
     H, W = hist2d.shape
-    x0, x1 = sorted(int(v) for v in rangeX)
-    y0, y1 = sorted(int(v) for v in rangeY)
+    x0, x1 = sorted(int(v) for v in x_range)
+    y0, y1 = sorted(int(v) for v in y_range)
     x0 = max(0, min(W - 1, x0))
     x1 = max(0, min(W - 1, x1))
     y0 = max(0, min(H - 1, y0))
@@ -139,8 +213,8 @@ def main(argv: list[str]) -> int:
     # Find dips (local minima) by inverting the curves and using find_peaks
     # You can tune find_peaks with parameters like: height, threshold, distance, prominence, width, etc.
     # Example: require dips to be at least 'prominence=50' and separated by 'distance=10' pixels
-    dips_x, _ = find_peaks(-proj_x, prominence=50, distance=50)
-    dips_y, _ = find_peaks(-proj_y, prominence=50, distance=50)
+    dips_x, _ = find_peaks(-proj_x, prominence=dip_prominence, distance=dip_distance)
+    dips_y, _ = find_peaks(-proj_y, prominence=dip_prominence, distance=dip_distance)
 
     # Optionally, mark dips on the plots
     axs[0].plot(x0 + dips_x, proj_x[dips_x], "rv", label="Dips")
@@ -149,7 +223,7 @@ def main(argv: list[str]) -> int:
         ax.legend()
 
     # Save the combined plot with dips marked
-    proj_plot_path = f"{base}_projections_with_dips_x{x0}-{x1}_y{y0}-{y1}.png"
+    proj_plot_path = f"{base}_projections_with.png"
     fig.savefig(proj_plot_path, dpi=150, bbox_inches="tight")
     print(f"Saved projections plot with dips to: {proj_plot_path}")
     
@@ -178,9 +252,9 @@ def main(argv: list[str]) -> int:
         mean_dist = np.mean(dip_distances)
         error_mean = np.std(dip_distances, ddof=1) / np.sqrt(dip_distances.size)
         #print(f"Mean pixel size distance: {mean_dist:.2f} ± {error_mean:.2f} pixels")
-        pixel_size_mm = 4000.0 / mean_dist
-        error_pixel_size_mm = 4000.0 * error_mean / (mean_dist ** 2)
-        print(f"Pixel size: {pixel_size_mm:.2f} ± {error_pixel_size_mm:.2f} um")
+        pixel_size_um = dip_distance_um / mean_dist
+        error_pixel_size_um = dip_distance_um * error_mean / (mean_dist ** 2)
+        print(f"Pixel size: {pixel_size_um:.2f} ± {error_pixel_size_um:.2f} um")
     else:
         print("No dip distances found.")
 

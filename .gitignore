@@ -1,3 +1,5 @@
 *.png
 *.TIF
 *.mid*
+__pycache__/
+checkPhoto.py
